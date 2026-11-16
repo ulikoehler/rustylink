@@ -326,13 +326,11 @@ fn node_of(b: &Block, path: &mut Vec<String>, detail: NodeDetailResolver<'_>) ->
         b.block_type.clone()
     };
     let (ins, outs) = port_counts_of(b);
-    let mut det = inherent_detail(b).or_else(|| detail(&full, b));
-    if let Some(extra) = detail(&full, b) {
-        det = match det {
-            Some(d) if !extra.is_empty() => Some(format!("{d}; {extra}")),
-            _ => Some(extra),
-        };
-    }
+    let det = match (inherent_detail(b), detail(&full, b)) {
+        (Some(a), Some(e)) if !e.is_empty() => Some(format!("{a}; {e}")),
+        (a @ Some(_), _) => a,
+        (None, e) => e,
+    };
     let children = b
         .subsystem
         .as_deref()
