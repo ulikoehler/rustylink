@@ -9,6 +9,8 @@ pub mod color;
 pub mod connection_targets;
 pub mod label_place;
 pub mod live_values;
+/// Agent/human-readable model maps: signal netlist + structure tree.
+pub mod maps;
 pub mod model;
 pub mod parser;
 
