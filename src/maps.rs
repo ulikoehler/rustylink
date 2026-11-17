@@ -177,6 +177,250 @@ impl Netlist {
     }
 }
 
+/// Resolved datatype for an `Inherit:`-declared port.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TypeResolution {
+    /// Resolved Simulink datatype when determinable ("double", "uint8", …).
+    pub data_type: Option<String>,
+    /// Short provenance or failure reason — `OutDataTypeStr on Sub/Gain`,
+    /// `constant implicit double`, `unresolved: Gain output not declared`.
+    pub via: String,
+}
+
+/// Resolves `Inherit:` port datatypes by following netlist drivers
+/// upstream.
+///
+/// What it can do: direct drivers, declared `OutDataTypeStr` params,
+/// Stateflow chart output types (via the caller's lookup), Constants
+/// (implicit `double`), and **subsystem boundary recursion both ways** —
+/// an `Inport` inside a subsystem resolves through the parent-level edge
+/// into the enclosing block; a `SubSystem` output resolves through its
+/// internal `Outport`'s driver.
+///
+/// What it is NOT: a full Simulink type-propagation engine. Drivers that
+/// themselves inherit (Gain, Sum, Switch, …) with no declared type
+/// resolve to `unresolved`, honestly named in `via`.
+pub struct TypeResolver<'a> {
+    net: &'a Netlist,
+    /// full block path (root level = bare name) → block
+    blocks: std::collections::BTreeMap<String, &'a Block>,
+}
+
+impl<'a> TypeResolver<'a> {
+    /// Build a resolver over `net` with `root`'s block tree for
+    /// boundary/param lookups.
+    pub fn of_model(net: &'a Netlist, root: &'a System) -> Self {
+        let mut blocks = std::collections::BTreeMap::new();
+        fn rec<'b>(
+            sys: &'b System,
+            path: &mut Vec<String>,
+            out: &mut std::collections::BTreeMap<String, &'b Block>,
+        ) {
+            for b in &sys.blocks {
+                let full = if path.is_empty() {
+                    b.name.clone()
+                } else {
+                    format!("{}/{}", path.join("/"), b.name)
+                };
+                out.insert(full.clone(), b);
+                if let Some(sub) = &b.subsystem {
+                    path.push(b.name.clone());
+                    rec(sub, path, out);
+                    path.pop();
+                }
+            }
+        }
+        rec(root, &mut Vec::new(), &mut blocks);
+        TypeResolver { net, blocks }
+    }
+
+    /// Resolve the effective type arriving at `block:in<index>`.
+    /// `chart_out_type(path, out_index)` supplies declared output types
+    /// for MATLAB-Function drivers (they live outside the block model);
+    /// return `None` for unknown/non-chart blocks.
+    pub fn resolve_input(
+        &self,
+        block: &str,
+        in_index: u32,
+        chart_out_type: &dyn Fn(&str, u32) -> Option<String>,
+    ) -> TypeResolution {
+        let mut visited = std::collections::BTreeSet::new();
+        let drivers: Vec<&PortRef> = self
+            .net
+            .edges
+            .iter()
+            .filter(|e| {
+                e.dst.as_ref().is_some_and(|d| {
+                    d.block == block && d.kind == "in" && d.index == in_index
+                })
+            })
+            .filter_map(|e| e.src.as_ref())
+            .collect();
+        if drivers.is_empty() {
+            return unresolved("no driver edges");
+        }
+        let parts: Vec<TypeResolution> = drivers
+            .iter()
+            .map(|p| self.resolve_port(p, 0, &mut visited, chart_out_type))
+            .collect();
+        combine_resolutions(parts)
+    }
+
+    fn resolve_port(
+        &self,
+        p: &PortRef,
+        depth: usize,
+        visited: &mut std::collections::BTreeSet<(String, String, u32)>,
+        chart_out_type: &dyn Fn(&str, u32) -> Option<String>,
+    ) -> TypeResolution {
+        if depth > 8 {
+            return unresolved("depth limit");
+        }
+        if !visited.insert((p.block.clone(), p.kind.clone(), p.index)) {
+            return unresolved("feedback cycle");
+        }
+        let Some(b) = self.blocks.get(&p.block) else {
+            return unresolved("driver block not in model");
+        };
+        // 1. Declared output type wins.
+        if let Some(t) = declared_out_type(b) {
+            return resolved(t, format!("OutDataTypeStr on {}", p.block));
+        }
+        // 2. MATLAB Function driver → caller's chart-port table.
+        if b.is_matlab_function {
+            return match chart_out_type(&p.block, p.index) {
+                Some(t) => resolved(t, format!("chart output on {}", p.block)),
+                None => unresolved("chart output type not declared"),
+            };
+        }
+        match b.block_type.as_str() {
+            // 3. Inport inside a subsystem: the type arrives via the
+            //    parent-level edge into the enclosing block.
+            "Inport" => {
+                let Some(parent) = p.block.rsplit_once('/').map(|(x, _)| x) else {
+                    return unresolved("root model input (type set externally)");
+                };
+                let k = b
+                    .properties
+                    .get("Port")
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(p.index);
+                self.follow_inbound(parent, k, depth, visited, chart_out_type)
+            }
+            // 4. SubSystem output: descend to the internal Outport driver.
+            _ if b.subsystem.is_some() => {
+                let Some(sub) = &b.subsystem else {
+                    return unresolved("no subsystem");
+                };
+                let outport = sub.blocks.iter().find(|c| {
+                    c.block_type == "Outport"
+                        && c.properties
+                            .get("Port")
+                            .and_then(|v| v.trim().parse::<u32>().ok())
+                            .unwrap_or(1)
+                            == p.index
+                });
+                match outport {
+                    Some(o) => self.follow_inbound(
+                        &format!("{}/{}", p.block, o.name),
+                        1,
+                        depth,
+                        visited,
+                        chart_out_type,
+                    ),
+                    None => unresolved("subsystem outport not found"),
+                }
+            }
+            // 5. Constants default to double in Simulink.
+            "Constant" => resolved(
+                "double".into(),
+                format!("constant implicit double ({})", p.block),
+            ),
+            other => unresolved(&format!("{other} output type not declared")),
+        }
+    }
+
+    /// Resolve every driver of `block:in<index>` and combine.
+    fn follow_inbound(
+        &self,
+        block: &str,
+        index: u32,
+        depth: usize,
+        visited: &mut std::collections::BTreeSet<(String, String, u32)>,
+        chart_out_type: &dyn Fn(&str, u32) -> Option<String>,
+    ) -> TypeResolution {
+        let srcs: Vec<&PortRef> = self
+            .net
+            .edges
+            .iter()
+            .filter(|e| {
+                e.dst.as_ref().is_some_and(|d| {
+                    d.block == block && d.kind == "in" && d.index == index
+                })
+            })
+            .filter_map(|e| e.src.as_ref())
+            .collect();
+        if srcs.is_empty() {
+            return unresolved("no inbound edges");
+        }
+        combine_resolutions(
+            srcs.iter()
+                .map(|p| self.resolve_port(p, depth + 1, visited, chart_out_type))
+                .collect(),
+        )
+    }
+}
+
+fn resolved(t: String, via: String) -> TypeResolution {
+    TypeResolution { data_type: Some(t), via }
+}
+fn unresolved(via: &str) -> TypeResolution {
+    TypeResolution { data_type: None, via: format!("unresolved: {via}") }
+}
+
+/// A usable `OutDataTypeStr`: present, non-empty, and not itself an
+/// `Inherit:` directive.
+fn declared_out_type(b: &Block) -> Option<String> {
+    let v = b.properties.get("OutDataTypeStr")?.trim();
+    if v.is_empty() || v.starts_with("Inherit") {
+        None
+    } else {
+        Some(v.to_string())
+    }
+}
+
+/// Multiple drivers must agree; disagreement or any unknown → `None`.
+fn combine_resolutions(parts: Vec<TypeResolution>) -> TypeResolution {
+    let mut types = parts.iter().filter_map(|p| p.data_type.clone());
+    let first = types.next();
+    let agree = first.is_some() && types.all(|t| t == *first.as_ref().unwrap());
+    if agree && parts.iter().all(|p| p.data_type.is_some()) {
+        TypeResolution {
+            data_type: first,
+            via: parts
+                .iter()
+                .map(|p| p.via.clone())
+                .collect::<Vec<_>>()
+                .join(" | "),
+        }
+    } else {
+        TypeResolution {
+            data_type: None,
+            via: format!(
+                "unresolved: [{}]",
+                parts
+                    .iter()
+                    .map(|p| match &p.data_type {
+                        Some(t) => t.clone(),
+                        None => p.via.clone(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
 /// `sid → block name` map for one system level, then recurse into
 /// subsystem children.
 fn collect_system(
@@ -528,6 +772,89 @@ mod tests {
             annotations: Vec::new(),
             chart: None,
         }
+    }
+
+    /// Type-resolution fixture:
+    /// `Ext(int16) → Sub:in1`; inside Sub `Inp:out → Outp:in`;
+    /// `Sub:out → C:in1` (descend + boundary chain to Ext);
+    /// `K(double) → C:in2`; `G(undeclared) → C:in3`; `C:out → C2:in1`.
+    fn type_fixture() -> System {
+        let mut ext = block("Ext", "10", "Constant");
+        ext.properties
+            .insert("OutDataTypeStr".to_string(), "int16".to_string());
+        let mut inp = block("Inp", "21", "Inport");
+        inp.properties.insert("Port".to_string(), "1".to_string());
+        let mut outp = block("Outp", "22", "Outport");
+        outp.properties.insert("Port".to_string(), "1".to_string());
+        let mut sub = block("Sub", "20", "SubSystem");
+        sub.subsystem = Some(Box::new(system(
+            vec![inp, outp],
+            vec![line(None, ep("21", "out", 1), ep("22", "in", 1))],
+        )));
+        let mut c = block("C", "30", "SubSystem");
+        c.is_matlab_function = true;
+        let mut c2 = block("C2", "31", "SubSystem");
+        c2.is_matlab_function = true;
+        system(
+            vec![
+                ext,
+                sub,
+                c,
+                c2,
+                block("K", "50", "Constant"),
+                block("G", "40", "Gain"),
+            ],
+            vec![
+                line(None, ep("10", "out", 1), ep("20", "in", 1)),
+                line(None, ep("20", "out", 1), ep("30", "in", 1)),
+                line(None, ep("50", "out", 1), ep("30", "in", 2)),
+                line(None, ep("40", "out", 1), ep("30", "in", 3)),
+                line(None, ep("30", "out", 1), ep("31", "in", 1)),
+            ],
+        )
+    }
+
+    #[test]
+    fn resolves_declared_via_boundary_chain() {
+        let sys = type_fixture();
+        let net = Netlist::of_model(&sys);
+        let r = TypeResolver::of_model(&net, &sys);
+        let no_chart = |_: &str, _: u32| None;
+        // C:in1 ← Sub:out1 → Outp:in1 ← Inp:out → Sub:in1 ← Ext (int16)
+        let t = r.resolve_input("C", 1, &no_chart);
+        assert_eq!(t.data_type.as_deref(), Some("int16"), "via: {}", t.via);
+        assert!(t.via.contains("OutDataTypeStr"));
+    }
+
+    #[test]
+    fn resolves_constant_implicit_and_chart() {
+        let sys = type_fixture();
+        let net = Netlist::of_model(&sys);
+        let r = TypeResolver::of_model(&net, &sys);
+        let chart_ty = |b: &str, i: u32| {
+            (b == "C" && i == 1).then(|| "uint8".to_string())
+        };
+        assert_eq!(
+            r.resolve_input("C", 2, &chart_ty).data_type.as_deref(),
+            Some("double")
+        );
+        assert_eq!(
+            r.resolve_input("C2", 1, &chart_ty).data_type.as_deref(),
+            Some("uint8")
+        );
+    }
+
+    #[test]
+    fn unresolved_when_driver_undeclared() {
+        let sys = type_fixture();
+        let net = Netlist::of_model(&sys);
+        let r = TypeResolver::of_model(&net, &sys);
+        let no_chart = |_: &str, _: u32| None;
+        let t = r.resolve_input("C", 3, &no_chart);
+        assert_eq!(t.data_type, None);
+        assert!(t.via.contains("Gain"), "via: {}", t.via);
+        // No driver at all.
+        assert_eq!(r.resolve_input("C", 9, &no_chart).data_type, None);
     }
 
     /// root: In1 → Fcn → Gain →(trunk) Out1 and (branch) Out2;
