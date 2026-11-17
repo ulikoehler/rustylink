@@ -40,23 +40,77 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
         .and_then(|p| p.text())
         .map(|s| s.to_string());
 
+    let p_of = |node: roxmltree::Node<'_, '_>, key: &str| -> Option<String> {
+        node.children()
+            .find(|c| {
+                c.is_element() && c.has_tag_name("P") && c.attribute("Name") == Some(key)
+            })
+            .and_then(|p| p.text())
+            .map(|s| s.to_string())
+    };
+
     let mut script: Option<String> = None;
+    let mut states = Vec::new();
+    let mut transitions = Vec::new();
+    let mut junctions = Vec::new();
     for st in chart_node
         .descendants()
         .filter(|c| c.is_element() && c.has_tag_name("state"))
     {
-        if let Some(eml) = st
+        let ssid = st
+            .attribute("SSID")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        let label = p_of(st, "labelString").unwrap_or_default();
+        // A FUNC_STATE's name is the call signature's first line.
+        let name = label
+            .lines()
+            .next()
+            .unwrap_or("")
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let eml_script = st
             .children()
             .find(|c| c.is_element() && c.has_tag_name("eml"))
-            && let Some(scr) = eml
-                .children()
-                .find(|c| {
-                    c.is_element() && c.has_tag_name("P") && c.attribute("Name") == Some("script")
-                })
-                .and_then(|p| p.text())
-        {
-            script = Some(scr.to_string());
-            break;
+            .and_then(|e| p_of(e, "script"));
+        if script.is_none() && eml_script.is_some() {
+            script = eml_script.clone();
+        }
+        states.push(ChartState {
+            ssid,
+            label,
+            name,
+            state_type: p_of(st, "type"),
+            decomposition: p_of(st, "decomposition"),
+            parent: p_of(st, "subviewer").and_then(|s| s.parse::<u32>().ok()),
+            eml_script,
+        });
+    }
+    for tr in chart_node
+        .descendants()
+        .filter(|c| c.is_element() && c.has_tag_name("transition"))
+    {
+        let ep_ssid = |tag: &str| -> Option<u32> {
+            tr.children()
+                .find(|c| c.is_element() && c.has_tag_name(tag))
+                .and_then(|e| p_of(e, "SSID"))
+                .and_then(|s| s.parse::<u32>().ok())
+        };
+        transitions.push(ChartTransition {
+            label: p_of(tr, "labelString").unwrap_or_default(),
+            src_ssid: ep_ssid("src"),
+            dst_ssid: ep_ssid("dst"),
+        });
+    }
+    for j in chart_node
+        .descendants()
+        .filter(|c| c.is_element() && c.has_tag_name("junction"))
+    {
+        if let Some(id) = j.attribute("SSID").and_then(|s| s.parse::<u32>().ok()) {
+            junctions.push(id);
         }
     }
 
@@ -184,6 +238,9 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
         outputs,
         parameters,
         constants,
+        states,
+        transitions,
+        junctions,
         properties,
     })
 }

@@ -365,7 +365,46 @@ pub struct Chart {
     /// `CONSTANT_DATA` chart data — chart-local constants.
     #[serde(default)]
     pub constants: Vec<ChartPort>,
+    /// Graphical `<state>` elements — non-empty on Stateflow state
+    /// machines (an EML-only chart has none).
+    #[serde(default)]
+    pub states: Vec<ChartState>,
+    /// `<transition>` elements of state machines.
+    #[serde(default)]
+    pub transitions: Vec<ChartTransition>,
+    /// SSIDs of connective `<junction>` elements.
+    #[serde(default)]
+    pub junctions: Vec<u32>,
     pub properties: BTreeMap<String, String>,
+}
+
+/// A graphical Stateflow `<state>` — plain state or `FUNC_STATE`
+/// (function-call state whose `<eml>` child carries a MATLAB script).
+#[derive(Debug, Clone, Serialize, Deserialize, wincode::SchemaWrite, wincode::SchemaRead)]
+pub struct ChartState {
+    pub ssid: u32,
+    /// `labelString` verbatim — may hold `en:`/`du:`/`ex:` action lines.
+    pub label: String,
+    /// First label line before `(` — the state name as the user sees it.
+    pub name: String,
+    /// `type` property, e.g. `FUNC_STATE`, `OR_STATE`, `AND_STATE`.
+    pub state_type: Option<String>,
+    /// `decomposition` property (`OR_STATE`/`AND_STATE` for composite states).
+    pub decomposition: Option<String>,
+    /// `subviewer` — parent container SSID (hierarchy), when serialized.
+    pub parent: Option<u32>,
+    /// EML script of a `FUNC_STATE` (`<eml><P Name="script">`).
+    pub eml_script: Option<String>,
+}
+
+/// A `<transition>` between states/junctions. `src_ssid: None` marks a
+/// default transition (entry point); labels look like `[cond]{action}`.
+#[derive(Debug, Clone, Serialize, Deserialize, wincode::SchemaWrite, wincode::SchemaRead)]
+pub struct ChartTransition {
+    /// `labelString` verbatim: `[condition]{action}/during_action`.
+    pub label: String,
+    pub src_ssid: Option<u32>,
+    pub dst_ssid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, wincode::SchemaWrite, wincode::SchemaRead)]
