@@ -83,6 +83,28 @@ pub struct Netlist {
     pub line_count: usize,
 }
 
+impl SignalEdge {
+    /// `src:out1 -> dst:in2   [net name]` — the to_text() line format.
+    pub fn describe(&self) -> String {
+        let src = self
+            .src
+            .as_ref()
+            .map(PortRef::describe)
+            .unwrap_or_else(|| "<open>".to_string());
+        let dst = self
+            .dst
+            .as_ref()
+            .map(PortRef::describe)
+            .unwrap_or_else(|| "<open>".to_string());
+        let name = self
+            .name
+            .as_deref()
+            .map(|n| format!("  [net {n}]"))
+            .unwrap_or_default();
+        format!("{src} -> {dst}{name}")
+    }
+}
+
 /// Resolves a display name for a port, e.g. a Stateflow chart's named
 /// input/output or an Inport's signal label.
 ///
@@ -116,6 +138,28 @@ impl Netlist {
             .collect()
     }
 
+    /// All edges touching any of `block_paths` — a copy of this netlist
+    /// restricted to those edges (`line_count` preserved from the source
+    /// so callers can report "N of M").
+    pub fn subset_for(&self, block_paths: &[&str]) -> Netlist {
+        Netlist {
+            edges: self
+                .edges
+                .iter()
+                .filter(|e| {
+                    let touch = |p: &Option<PortRef>| {
+                        p.as_ref().is_some_and(|p| {
+                            block_paths.iter().any(|b| *b == p.block)
+                        })
+                    };
+                    touch(&e.src) || touch(&e.dst)
+                })
+                .cloned()
+                .collect(),
+            line_count: self.line_count,
+        }
+    }
+
     /// Compact plain-text rendering, one edge per line:
     /// `src:out1 -> dst:in2   [net name]`.
     pub fn to_text(&self) -> String {
@@ -126,22 +170,8 @@ impl Netlist {
             self.line_count
         ));
         for e in &self.edges {
-            let src = e
-                .src
-                .as_ref()
-                .map(PortRef::describe)
-                .unwrap_or_else(|| "<open>".to_string());
-            let dst = e
-                .dst
-                .as_ref()
-                .map(PortRef::describe)
-                .unwrap_or_else(|| "<open>".to_string());
-            let name = e
-                .name
-                .as_deref()
-                .map(|n| format!("  [net {n}]"))
-                .unwrap_or_default();
-            s.push_str(&format!("{src} -> {dst}{name}\n"));
+            s.push_str(&e.describe());
+            s.push('\n');
         }
         s
     }
