@@ -62,6 +62,8 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
 
     let mut inputs = Vec::new();
     let mut outputs = Vec::new();
+    let mut parameters = Vec::new();
+    let mut constants = Vec::new();
     for data in chart_node
         .descendants()
         .filter(|c| c.is_element() && c.has_tag_name("data"))
@@ -167,6 +169,8 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
         match scope.as_deref() {
             Some("INPUT_DATA") => inputs.push(port),
             Some("OUTPUT_DATA") => outputs.push(port),
+            Some("PARAMETER_DATA") => parameters.push(port),
+            Some("CONSTANT_DATA") => constants.push(port),
             _ => {}
         }
     }
@@ -178,6 +182,8 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
         script,
         inputs,
         outputs,
+        parameters,
+        constants,
         properties,
     })
 }

@@ -668,7 +668,12 @@ fn inherent_detail(b: &Block) -> Option<String> {
         && !v.trim().is_empty()
         && v.len() <= 60
     {
-        parts.push(format!("value = {}", v.trim()));
+        let v = v.trim();
+        match crate::expr::describe_const_expr(v) {
+            // only annotate when the description adds information
+            Some(desc) if desc != v => parts.push(format!("value = {v} (= {desc})")),
+            _ => parts.push(format!("value = {v}")),
+        }
     }
     if parts.is_empty() { None } else { Some(parts.join("; ")) }
 }

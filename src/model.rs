@@ -357,6 +357,14 @@ pub struct Chart {
     pub script: Option<String>,
     pub inputs: Vec<ChartPort>,
     pub outputs: Vec<ChartPort>,
+    /// `PARAMETER_DATA` chart data — workspace symbols the script reads.
+    /// Their values are resolved from the MATLAB/model workspace at run
+    /// time, not stored in the SLX; treat as opaque external constants.
+    #[serde(default)]
+    pub parameters: Vec<ChartPort>,
+    /// `CONSTANT_DATA` chart data — chart-local constants.
+    #[serde(default)]
+    pub constants: Vec<ChartPort>,
     pub properties: BTreeMap<String, String>,
 }
 

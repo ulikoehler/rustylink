@@ -7,6 +7,7 @@ pub mod block;
 /// The binary `rustylink` demonstrates usage and prints the parsed JSON.
 pub mod color;
 pub mod connection_targets;
+pub mod expr;
 pub mod label_place;
 pub mod live_values;
 /// Agent/human-readable model maps: signal netlist + structure tree.
