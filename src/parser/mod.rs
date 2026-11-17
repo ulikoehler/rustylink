@@ -122,8 +122,21 @@ impl<S: ContentSource> SimulinkParser<S> {
         system: &mut System,
         lib_paths: &[Utf8PathBuf],
     ) -> Result<()> {
+        Self::resolve_library_references_report(system, lib_paths)?;
+        Ok(())
+    }
+
+    /// Resolve library references and return a structured report of what
+    /// resolved where and what stayed missing (R-13: reports instead of
+    /// warnings only).
+    pub fn resolve_library_references_report(
+        system: &mut System,
+        lib_paths: &[Utf8PathBuf],
+    ) -> Result<crate::parser::library::LibraryResolutionReport> {
         use std::collections::HashMap;
         let mut library_cache: HashMap<String, System> = HashMap::new();
+        let mut lib_files: HashMap<String, Utf8PathBuf> = HashMap::new();
+        let mut report = crate::parser::library::LibraryResolutionReport::default();
         let resolver = LibraryResolver::new(lib_paths.iter());
         let suppress_missing_external_warnings = lib_paths.is_empty();
         Self::resolve_library_references_recursive(
@@ -131,9 +144,11 @@ impl<S: ContentSource> SimulinkParser<S> {
             "",
             &resolver,
             &mut library_cache,
+            &mut lib_files,
+            &mut report,
             suppress_missing_external_warnings,
         )?;
-        Ok(())
+        Ok(report)
     }
 
     fn resolve_library_references_recursive(
@@ -141,6 +156,8 @@ impl<S: ContentSource> SimulinkParser<S> {
         system_path: &str,
         resolver: &LibraryResolver,
         cache: &mut std::collections::HashMap<String, System>,
+        lib_files: &mut std::collections::HashMap<String, Utf8PathBuf>,
+        report: &mut crate::parser::library::LibraryResolutionReport,
         suppress_missing_external_warnings: bool,
     ) -> Result<()> {
         fn warn_yellow(msg: impl AsRef<str>) {
@@ -191,6 +208,10 @@ impl<S: ContentSource> SimulinkParser<S> {
                         if let Some((_, lib_file)) = lookup.found.first() {
                             match Self::parse_library_file(lib_file) {
                                 Ok(lib_system) => {
+                                    lib_files.insert(
+                                        lib_name.to_string(),
+                                        lib_file.clone(),
+                                    );
                                     cache.insert(lib_name.to_string(), lib_system);
                                 }
                                 Err(e) => {
@@ -205,6 +226,10 @@ impl<S: ContentSource> SimulinkParser<S> {
                                         lib_name_clean, host_clean, e
                                     ));
                                     block.library_missing = true;
+                                    report.missing_libraries.push((
+                                        block_host_path.clone(),
+                                        lib_name.to_string(),
+                                    ));
                                     continue;
                                 }
                             }
@@ -220,6 +245,10 @@ impl<S: ContentSource> SimulinkParser<S> {
                                 ));
                             }
                             block.library_missing = true;
+                            report.missing_libraries.push((
+                                block_host_path.clone(),
+                                lib_name.to_string(),
+                            ));
                             continue;
                         }
                     }
@@ -307,6 +336,20 @@ impl<S: ContentSource> SimulinkParser<S> {
 
                         block.library_source = Some(lib_name.to_string());
                         block.library_block_path = Some(source_block.clone());
+                        if let Some(f) = lib_files.get(lib_name) {
+                            report.resolved.push((
+                                block_host_path.clone(),
+                                lib_name.to_string(),
+                                f.to_string(),
+                            ));
+                        } else {
+                            // virtual/stub library — resolved in memory
+                            report.resolved.push((
+                                block_host_path.clone(),
+                                lib_name.to_string(),
+                                "<virtual>".to_string(),
+                            ));
+                        }
                     } else {
                         let extra = if crate::parser::library::is_virtual_library(lib_name) {
                             " (virtual library)"
@@ -319,6 +362,10 @@ impl<S: ContentSource> SimulinkParser<S> {
                             "library block '{}' not found{} (requested by '{}')",
                             source_clean, extra, host_clean
                         ));
+                        report.missing_blocks.push((
+                            block_host_path.clone(),
+                            source_block.clone(),
+                        ));
                     }
                 }
             }
@@ -328,6 +375,8 @@ impl<S: ContentSource> SimulinkParser<S> {
                     &block_host_path,
                     resolver,
                     cache,
+                    lib_files,
+                    report,
                     suppress_missing_external_warnings,
                 )?;
             }

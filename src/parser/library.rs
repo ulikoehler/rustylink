@@ -146,6 +146,76 @@ pub fn is_virtual_library(name: &str) -> bool {
     })
 }
 
+/// Auto-discover library directories: recursively walk `roots` (up to
+/// `max_depth` levels below each root) and return every directory that
+/// directly contains at least one `*.slx` file. Sorted + deduplicated —
+/// prepend them to a [`LibraryResolver`]'s search paths so sibling-tree
+/// libraries (`lib/foo/Foo_Lib.slx`, `OtherPkg/lib/Foo.slx`) resolve
+/// without explicit configuration.
+///
+/// Hidden dirs (`.git`, `.kicodegen`, …) and `target`/`node_modules` are
+/// skipped. `max_entries` bounds the walk so huge trees can't stall a
+/// load.
+pub fn discover_library_dirs(
+    roots: &[Utf8PathBuf],
+    max_depth: usize,
+    max_entries: usize,
+) -> Vec<Utf8PathBuf> {
+    use std::collections::BTreeSet;
+    let mut dirs = BTreeSet::new();
+    let mut seen = 0usize;
+    fn walk(
+        dir: &Utf8Path,
+        depth: usize,
+        max_depth: usize,
+        max_entries: usize,
+        seen: &mut usize,
+        out: &mut BTreeSet<Utf8PathBuf>,
+    ) {
+        if *seen >= max_entries {
+            return;
+        }
+        let Ok(rd) = dir.read_dir_utf8() else { return };
+        for ent in rd.flatten() {
+            if *seen >= max_entries {
+                return;
+            }
+            *seen += 1;
+            let name = ent.file_name();
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = ent.file_type() else { continue };
+            if ft.is_dir() {
+                if depth < max_depth && name != "target" && name != "node_modules" {
+                    walk(&ent.path(), depth + 1, max_depth, max_entries, seen, out);
+                }
+            } else if name.ends_with(".slx") {
+                out.insert(dir.to_path_buf());
+            }
+        }
+    }
+    for root in roots {
+        walk(root, 0, max_depth, max_entries, &mut seen, &mut dirs);
+    }
+    dirs.into_iter().collect()
+}
+
+/// Structured result of [`SimulinkParser::resolve_library_references`]:
+/// which block references resolved to which library file, and which did
+/// not (with the reason visible per entry).
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct LibraryResolutionReport {
+    /// `(host block path, library name, library file)` per resolved block.
+    /// `"<virtual>"` for in-memory stub libraries.
+    pub resolved: Vec<(String, String, String)>,
+    /// `(host block path, library name)` — the `.slx` was not located.
+    pub missing_libraries: Vec<(String, String)>,
+    /// `(host block path, SourceBlock)` — library found, the named block
+    /// was not inside it.
+    pub missing_blocks: Vec<(String, String)>,
+}
+
 impl LibraryResolver {
     /// Create a resolver that will search the provided directories in order.
     pub fn new<P: AsRef<Utf8Path>>(paths: impl IntoIterator<Item = P>) -> Self {
