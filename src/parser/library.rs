@@ -163,7 +163,7 @@ pub fn discover_library_dirs(
 ) -> Vec<Utf8PathBuf> {
     use std::collections::BTreeSet;
     let mut dirs = BTreeSet::new();
-    let mut seen = 0usize;
+    // `seen` is per-root: one huge tree must not starve the others.
     fn walk(
         dir: &Utf8Path,
         depth: usize,
@@ -196,6 +196,7 @@ pub fn discover_library_dirs(
         }
     }
     for root in roots {
+        let mut seen = 0usize;
         walk(root, 0, max_depth, max_entries, &mut seen, &mut dirs);
     }
     dirs.into_iter().collect()
