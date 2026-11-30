@@ -18,6 +18,10 @@ pub mod parser;
 /// SLX archive generator – regenerates `.slx` files from the parsed model.
 pub mod generator;
 
+/// Construction API for variant subsystems in `.slx` archives
+/// (non-egui; works on [`model::SlxArchive`] read-modify-write).
+pub mod variant;
+
 // Unified Simulink block-definition catalog. The rich rendering definitions
 // require the `egui` feature, but the lightweight, parser-facing stub metadata
 // (`simulink_libraries::stubs`) is always available.
