@@ -42,6 +42,86 @@ pub struct SimulinkParser<S: ContentSource> {
     systems_shallow_by_path: BTreeMap<String, System>,
 }
 
+/// A resolved library `.slx`: its root system plus the Stateflow charts the
+/// library's own parser collected. Charts are cached alongside the system so
+/// [`SimulinkParser::resolve_library_references_report_with_charts`] can
+/// graft them into the host model's chart tables.
+struct LibraryCacheEntry {
+    system: System,
+    charts: BTreeMap<u32, Chart>,
+    names: BTreeMap<String, u32>,
+}
+
+impl LibraryCacheEntry {
+    fn bare(system: System) -> Self {
+        Self {
+            system,
+            charts: BTreeMap::new(),
+            names: BTreeMap::new(),
+        }
+    }
+}
+
+/// Receives Stateflow charts found inside resolved library `.slx` files and
+/// merges them into the host parser's `charts_by_id`/`system_to_chart_map`
+/// under the host block path, remapping chart ids to avoid collisions.
+struct LibraryChartSink<'a> {
+    charts: &'a mut BTreeMap<u32, Chart>,
+    names: &'a mut BTreeMap<String, u32>,
+    next_id: u32,
+}
+
+impl LibraryChartSink<'_> {
+    /// Merge the library charts belonging to the grafted block.
+    ///
+    /// `lib_block_path` is the `SourceBlock` path inside the library (e.g.
+    /// `safe_smooth_reference`); library chart names are paths relative to
+    /// the library root (e.g. `safe_smooth_reference/hold_pos_vel`). Only
+    /// charts at or below `lib_block_path` belong to the grafted subtree —
+    /// charts elsewhere in the library are skipped. `host_rel` is the host
+    /// block path without a leading slash; the merged chart name becomes
+    /// `host_rel/<suffix>` (or `host_rel` when the referenced block IS the
+    /// MATLAB Function).
+    fn merge_library_charts(
+        &mut self,
+        lib_charts: &BTreeMap<u32, Chart>,
+        lib_names: &BTreeMap<String, u32>,
+        lib_block_path: &str,
+        host_rel: &str,
+    ) {
+        let lib_prefix = format!(
+            "{}/",
+            crate::parser::helpers::clean_whitespace(lib_block_path)
+        );
+        let lib_leaf = lib_prefix.trim_end_matches('/');
+        for (name, id) in lib_names {
+            let clean = crate::parser::helpers::clean_whitespace(name);
+            let suffix = if clean == lib_leaf {
+                ""
+            } else if let Some(s) = clean.strip_prefix(&lib_prefix) {
+                s
+            } else {
+                continue;
+            };
+            let Some(chart) = lib_charts.get(id) else {
+                continue;
+            };
+            let new_id = self.next_id;
+            self.next_id += 1;
+            let mut chart = chart.clone();
+            chart.id = Some(new_id);
+            let full = if suffix.is_empty() {
+                host_rel.to_string()
+            } else {
+                format!("{host_rel}/{suffix}")
+            };
+            chart.name = Some(full.clone());
+            self.charts.insert(new_id, chart);
+            self.names.insert(full, new_id);
+        }
+    }
+}
+
 impl<S: ContentSource> SimulinkParser<S> {
     pub fn new(root_dir: impl AsRef<Utf8Path>, source: S) -> Self {
         Self {
@@ -133,8 +213,40 @@ impl<S: ContentSource> SimulinkParser<S> {
         system: &mut System,
         lib_paths: &[Utf8PathBuf],
     ) -> Result<crate::parser::library::LibraryResolutionReport> {
+        Self::resolve_library_references_report_impl(system, lib_paths, None)
+    }
+
+    /// Like [`Self::resolve_library_references_report`] but additionally
+    /// merges Stateflow charts discovered inside resolved library `.slx`
+    /// files into this parser's chart tables. Chart names are namespaced
+    /// under the host block path (e.g. a library chart
+    /// `safe_smooth_reference/hold_pos_vel` grafted at
+    /// `Ctrl/safe_smooth_reference` becomes
+    /// `Ctrl/safe_smooth_reference/hold_pos_vel`), chart ids are remapped
+    /// to avoid collisions, and `chart.name` is rewritten to the merged
+    /// path — so `get_charts()`/`get_system_to_chart_map()` cover library
+    /// MATLAB Functions exactly like model-local ones.
+    pub fn resolve_library_references_report_with_charts(
+        &mut self,
+        system: &mut System,
+        lib_paths: &[Utf8PathBuf],
+    ) -> Result<crate::parser::library::LibraryResolutionReport> {
+        let next_id = self.charts_by_id.keys().next_back().copied().unwrap_or(0) + 1;
+        let mut sink = LibraryChartSink {
+            charts: &mut self.charts_by_id,
+            names: &mut self.system_to_chart_map,
+            next_id,
+        };
+        Self::resolve_library_references_report_impl(system, lib_paths, Some(&mut sink))
+    }
+
+    fn resolve_library_references_report_impl(
+        system: &mut System,
+        lib_paths: &[Utf8PathBuf],
+        chart_sink: Option<&mut LibraryChartSink<'_>>,
+    ) -> Result<crate::parser::library::LibraryResolutionReport> {
         use std::collections::HashMap;
-        let mut library_cache: HashMap<String, System> = HashMap::new();
+        let mut library_cache: HashMap<String, LibraryCacheEntry> = HashMap::new();
         let mut lib_files: HashMap<String, Utf8PathBuf> = HashMap::new();
         let mut report = crate::parser::library::LibraryResolutionReport::default();
         let resolver = LibraryResolver::new(lib_paths.iter());
@@ -147,32 +259,35 @@ impl<S: ContentSource> SimulinkParser<S> {
             &mut lib_files,
             &mut report,
             suppress_missing_external_warnings,
+            chart_sink,
         )?;
         Ok(report)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn resolve_library_references_recursive(
         system: &mut System,
         system_path: &str,
         resolver: &LibraryResolver,
-        cache: &mut std::collections::HashMap<String, System>,
+        cache: &mut std::collections::HashMap<String, LibraryCacheEntry>,
         lib_files: &mut std::collections::HashMap<String, Utf8PathBuf>,
         report: &mut crate::parser::library::LibraryResolutionReport,
         suppress_missing_external_warnings: bool,
+        mut chart_sink: Option<&mut LibraryChartSink<'_>>,
     ) -> Result<()> {
         fn warn_yellow(msg: impl AsRef<str>) {
             // ANSI yellow; printed to stderr.
             eprintln!("\x1b[33m[rustylink] Warning: {}\x1b[0m", msg.as_ref());
         }
 
-        fn empty_library_system() -> System {
-            System {
+        fn empty_library_entry() -> LibraryCacheEntry {
+            LibraryCacheEntry::bare(System {
                 properties: indexmap::IndexMap::new(),
                 blocks: Vec::new(),
                 lines: Vec::new(),
                 annotations: Vec::new(),
                 chart: None,
-            }
+            })
         }
 
         for block in &mut system.blocks {
@@ -199,17 +314,17 @@ impl<S: ContentSource> SimulinkParser<S> {
                         // Some virtual libraries provide structured metadata so that
                         // the UI can render reasonable placeholders (ports/icons).
                         if let Some(sys) = stubs::virtual_library_initial_system(lib_name) {
-                            cache.insert(lib_name.to_string(), sys);
+                            cache.insert(lib_name.to_string(), LibraryCacheEntry::bare(sys));
                         } else {
-                            cache.insert(lib_name.to_string(), empty_library_system());
+                            cache.insert(lib_name.to_string(), empty_library_entry());
                         }
                     } else {
                         let lookup = resolver.locate(std::iter::once(lib_name));
                         if let Some((_, lib_file)) = lookup.found.first() {
                             match Self::parse_library_file(lib_file) {
-                                Ok(lib_system) => {
+                                Ok(entry) => {
                                     lib_files.insert(lib_name.to_string(), lib_file.clone());
-                                    cache.insert(lib_name.to_string(), lib_system);
+                                    cache.insert(lib_name.to_string(), entry);
                                 }
                                 Err(e) => {
                                     // sanitize each piece so stray whitespace doesn't
@@ -251,11 +366,12 @@ impl<S: ContentSource> SimulinkParser<S> {
                 // after ensuring the library system is cached, we may need to
                 // add a matrix-specific stub block for an unknown name.
                 if stubs::is_matrix_library_name(lib_name)
-                    && let Some(lib_system) = cache.get_mut(lib_name)
+                    && let Some(entry) = cache.get_mut(lib_name)
                 {
                     // add missing stub if necessary
-                    if !lib_system.blocks.iter().any(|b| b.name == block_path) {
-                        lib_system
+                    if !entry.system.blocks.iter().any(|b| b.name == block_path) {
+                        entry
+                            .system
                             .blocks
                             .push(stubs::create_matrix_stub(block_path));
                     }
@@ -270,8 +386,8 @@ impl<S: ContentSource> SimulinkParser<S> {
                     let is_simulink_namespace =
                         lib_norm == "simulink" || lib_norm.starts_with("simulink/");
                     if is_simulink_namespace
-                        && let Some(lib_system) = cache.get_mut(lib_name)
-                        && !lib_system.blocks.iter().any(|b| b.name == block_path)
+                        && let Some(entry) = cache.get_mut(lib_name)
+                        && !entry.system.blocks.iter().any(|b| b.name == block_path)
                     {
                         // Create a port-less stub: the model's own <PortCounts>
                         // is authoritative, and the rendering layer falls back to
@@ -279,13 +395,26 @@ impl<S: ContentSource> SimulinkParser<S> {
                         // stub port counts from the block itself would be circular
                         // and would fill in `None` fields (e.g. a Check block with
                         // `<PortCounts in="1"/>` getting a spurious `out="0"`).
-                        lib_system
+                        entry
+                            .system
                             .blocks
                             .push(stubs::create_stub_block(block_path, 0, 0));
                     }
                 }
-                if let Some(lib_system) = cache.get(lib_name) {
-                    if let Some(lib_block) = Self::find_block_by_name(lib_system, block_path) {
+                if let Some(entry) = cache.get(lib_name) {
+                    if let Some(lib_block) = Self::find_block_by_name(&entry.system, block_path) {
+                        // Merge the library's Stateflow charts for this block
+                        // into the host parser's chart tables (namespaced
+                        // under the host block path) so MATLAB Functions
+                        // inside resolved libraries stay visible.
+                        if let Some(sink) = chart_sink.as_deref_mut() {
+                            sink.merge_library_charts(
+                                &entry.charts,
+                                &entry.names,
+                                block_path,
+                                block_host_path.trim_start_matches('/'),
+                            );
+                        }
                         if let Some(ref lib_subsystem) = lib_block.subsystem {
                             block.subsystem = Some(lib_subsystem.clone());
                         }
@@ -372,19 +501,28 @@ impl<S: ContentSource> SimulinkParser<S> {
                     lib_files,
                     report,
                     suppress_missing_external_warnings,
+                    chart_sink.as_deref_mut(),
                 )?;
             }
         }
         Ok(())
     }
 
-    fn parse_library_file(lib_path: &Utf8Path) -> Result<System> {
+    /// Parse a library `.slx` into a [`LibraryCacheEntry`] — its root system
+    /// plus the Stateflow charts the library parser collected (charts stay
+    /// useful even though the parser itself is dropped).
+    fn parse_library_file(lib_path: &Utf8Path) -> Result<LibraryCacheEntry> {
         let file = std::fs::File::open(lib_path.as_std_path())
             .with_context(|| format!("Open library {}", lib_path))?;
         let reader = std::io::BufReader::new(file);
         let mut parser = SimulinkParser::new("", ZipSource::new(reader)?);
         let root = Utf8PathBuf::from("simulink/systems/system_root.xml");
-        parser.parse_system_file(&root)
+        let system = parser.parse_system_file(&root)?;
+        Ok(LibraryCacheEntry {
+            system,
+            charts: parser.get_charts().clone(),
+            names: parser.get_system_to_chart_map().clone(),
+        })
     }
 
     /// Find the block a `SourceBlock` path points at.
@@ -582,5 +720,85 @@ impl<S: ContentSource> SimulinkParser<S> {
                 self.link_system_refs(sub, current_base);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod library_chart_merge_tests {
+    use super::*;
+
+    fn chart(id: u32, name: &str) -> Chart {
+        Chart {
+            id: Some(id),
+            name: Some(name.to_string()),
+            eml_name: None,
+            script: Some("function y = f(u)\ny = u;\nend".to_string()),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            parameters: Vec::new(),
+            constants: Vec::new(),
+            states: Vec::new(),
+            transitions: Vec::new(),
+            junctions: Vec::new(),
+            properties: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn merge_namespaces_charts_under_host_path() {
+        let mut charts = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        charts.insert(7, chart(7, "safe_smooth_reference/hold_pos_vel"));
+        charts.insert(8, chart(8, "safe_smooth_reference/safe_smooth_tracker"));
+        charts.insert(9, chart(9, "other_lib_block/fn")); // not grafted — skipped
+        names.insert("safe_smooth_reference/hold_pos_vel".to_string(), 7);
+        names.insert("safe_smooth_reference/safe_smooth_tracker".to_string(), 8);
+        names.insert("other_lib_block/fn".to_string(), 9);
+
+        let mut host_charts = BTreeMap::new();
+        let mut host_names = BTreeMap::new();
+        let mut sink = LibraryChartSink {
+            charts: &mut host_charts,
+            names: &mut host_names,
+            next_id: 100,
+        };
+        sink.merge_library_charts(
+            &charts,
+            &names,
+            "safe_smooth_reference",
+            "Ctrl/safe_smooth_reference",
+        );
+
+        assert_eq!(host_charts.len(), 2);
+        assert!(host_names.contains_key("Ctrl/safe_smooth_reference/hold_pos_vel"));
+        assert!(host_names.contains_key("Ctrl/safe_smooth_reference/safe_smooth_tracker"));
+        assert!(!host_names.contains_key("other_lib_block/fn"));
+        // ids remapped into the host id space
+        let id = host_names["Ctrl/safe_smooth_reference/hold_pos_vel"];
+        assert!(id >= 100);
+        assert_eq!(
+            host_charts[&id].name.as_deref(),
+            Some("Ctrl/safe_smooth_reference/hold_pos_vel")
+        );
+    }
+
+    #[test]
+    fn merge_handles_referenced_block_being_the_function() {
+        let mut charts = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        charts.insert(3, chart(3, "bounder"));
+        names.insert("bounder".to_string(), 3);
+
+        let mut host_charts = BTreeMap::new();
+        let mut host_names = BTreeMap::new();
+        let mut sink = LibraryChartSink {
+            charts: &mut host_charts,
+            names: &mut host_names,
+            next_id: 50,
+        };
+        sink.merge_library_charts(&charts, &names, "bounder", "Model/Bounder");
+
+        assert_eq!(host_names.len(), 1);
+        assert!(host_names.contains_key("Model/Bounder"));
     }
 }
