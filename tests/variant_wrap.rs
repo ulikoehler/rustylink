@@ -7,7 +7,9 @@
 
 use indexmap::IndexMap;
 use rustylink::model::*;
-use rustylink::variant::{VariantChoice, VariantWrap, new_block, new_system, wrap_block_in_variant_subsystem};
+use rustylink::variant::{
+    VariantChoice, VariantWrap, new_block, new_system, wrap_block_in_variant_subsystem,
+};
 
 const SYSTEM_PATH: &str = "simulink/systems/system_5.xml";
 const ROOT_PATH: &str = "simulink/systems/system_root.xml";
@@ -85,16 +87,8 @@ fn make_subsystem() -> System {
 
     sys.blocks = vec![inp, make_wrapped_block(), outp];
     sys.lines = vec![
-        make_line(
-            1,
-            endpoint("21", "out", 1),
-            endpoint("20", "in", 1),
-        ),
-        make_line(
-            2,
-            endpoint("20", "out", 1),
-            endpoint("22", "in", 1),
-        ),
+        make_line(1, endpoint("21", "out", 1), endpoint("20", "in", 1)),
+        make_line(2, endpoint("20", "out", 1), endpoint("22", "in", 1)),
     ];
     sys
 }
@@ -105,10 +99,7 @@ fn make_root() -> System {
     sys.properties = props(&[("SIDHighWatermark", "40")]);
     let mut plant = new_block("SubSystem", "Plant", Some("10".into()), 1, 1);
     plant.system_ref = Some("system_5".into());
-    plant.properties = props(&[
-        ("Position", "[100, 100, 200, 160]"),
-        ("ZOrder", "1"),
-    ]);
+    plant.properties = props(&[("Position", "[100, 100, 200, 160]"), ("ZOrder", "1")]);
     plant.position = Some("[100, 100, 200, 160]".into());
     plant.zorder = Some("1".into());
     sys.blocks = vec![plant];
@@ -167,7 +158,11 @@ fn vw_001_wrap_and_roundtrip() {
     )
     .unwrap();
 
-    assert!(outcome.variant_system_path.starts_with("simulink/systems/system_"));
+    assert!(
+        outcome
+            .variant_system_path
+            .starts_with("simulink/systems/system_")
+    );
     assert_eq!(outcome.choice_system_paths.len(), 2);
     assert_ne!(outcome.variant_block_sid, "20");
 
@@ -179,17 +174,26 @@ fn vw_001_wrap_and_roundtrip() {
 
     // Parent system: variant block replaced Ctrl.
     let parent = reparsed.get_system(SYSTEM_PATH).unwrap();
-    assert!(block_by_sid(parent, "20").is_none(), "old block must be gone");
+    assert!(
+        block_by_sid(parent, "20").is_none(),
+        "old block must be gone"
+    );
     let variant = block_by_sid(parent, &outcome.variant_block_sid)
         .expect("variant block must exist at allocated SID");
     assert_eq!(variant.block_type, "SubSystem");
     assert_eq!(variant.name, "Ctrl");
     assert_eq!(
-        variant.properties.get("VariantControlMode").map(|s| s.as_str()),
+        variant
+            .properties
+            .get("VariantControlMode")
+            .map(|s| s.as_str()),
         Some("label")
     );
     assert_eq!(
-        variant.properties.get("LabelModeActiveChoice").map(|s| s.as_str()),
+        variant
+            .properties
+            .get("LabelModeActiveChoice")
+            .map(|s| s.as_str()),
         Some("(sim)")
     );
     assert_eq!(
@@ -239,10 +243,9 @@ fn vw_001_wrap_and_roundtrip() {
 
     // ── Variant system: interface + two labelled choice children ────────
     let vsys = reparsed.get_system(&outcome.variant_system_path).unwrap();
-    let choice_sim = block_by_prop(vsys, "VariantControl", "(sim)")
-        .expect("(sim) choice child");
-    let choice_codegen = block_by_prop(vsys, "VariantControl", "(codegen)")
-        .expect("(codegen) choice child");
+    let choice_sim = block_by_prop(vsys, "VariantControl", "(sim)").expect("(sim) choice child");
+    let choice_codegen =
+        block_by_prop(vsys, "VariantControl", "(codegen)").expect("(codegen) choice child");
     assert_eq!(choice_sim.block_type, "SubSystem");
     assert_eq!(
         choice_sim.system_ref.as_deref().unwrap(),
@@ -261,14 +264,8 @@ fn vw_001_wrap_and_roundtrip() {
             .trim_end_matches(".xml")
     );
     // Interface blocks.
-    assert!(vsys
-        .blocks
-        .iter()
-        .any(|b| b.block_type == "Inport"));
-    assert!(vsys
-        .blocks
-        .iter()
-        .any(|b| b.block_type == "Outport"));
+    assert!(vsys.blocks.iter().any(|b| b.block_type == "Inport"));
+    assert!(vsys.blocks.iter().any(|b| b.block_type == "Outport"));
     // No drawn connections inside a variant subsystem.
     assert!(vsys.lines.is_empty());
 
@@ -287,7 +284,10 @@ fn vw_001_wrap_and_roundtrip() {
             Some("y = u * 2;")
         );
         assert_eq!(
-            clone.c_function.as_ref().and_then(|c| c.output_code.as_deref()),
+            clone
+                .c_function
+                .as_ref()
+                .and_then(|c| c.output_code.as_deref()),
             Some("y = u * 2;")
         );
         // Custom property survived too.
@@ -335,7 +335,10 @@ fn vw_001_wrap_and_roundtrip() {
     let text = String::from_utf8(bytes.clone()).unwrap();
     for p in &outcome.choice_system_paths {
         let name = p.rsplit('/').next().unwrap().trim_end_matches(".xml");
-        assert!(text.contains(&format!("Id=\"{}\"", name)), "rels missing {name}");
+        assert!(
+            text.contains(&format!("Id=\"{}\"", name)),
+            "rels missing {name}"
+        );
     }
     let rels5 = reparsed
         .entries
@@ -346,7 +349,10 @@ fn vw_001_wrap_and_roundtrip() {
         panic!()
     };
     let text5 = String::from_utf8(bytes5.clone()).unwrap();
-    assert!(text5.contains("Id=\"system_6\""), "parent rels missing variant ref");
+    assert!(
+        text5.contains("Id=\"system_6\""),
+        "parent rels missing variant ref"
+    );
 }
 
 #[test]
@@ -388,11 +394,15 @@ fn vw_002_custom_choice_content() {
     archive.write_to_file(&out_path).unwrap();
     let reparsed = SlxArchive::from_file(&out_path).unwrap();
 
-    let custom_sys = reparsed.get_system(&outcome.choice_system_paths[1]).unwrap();
-    assert!(custom_sys
-        .blocks
-        .iter()
-        .any(|b| b.name == "CustomGain" && b.block_type == "Gain"));
+    let custom_sys = reparsed
+        .get_system(&outcome.choice_system_paths[1])
+        .unwrap();
+    assert!(
+        custom_sys
+            .blocks
+            .iter()
+            .any(|b| b.name == "CustomGain" && b.block_type == "Gain")
+    );
     assert_eq!(custom_sys.lines.len(), 2);
 
     // Active choice is (codegen) on the variant block.
@@ -400,12 +410,13 @@ fn vw_002_custom_choice_content() {
     let variant = parent
         .blocks
         .iter()
-        .find(|b| {
-            b.properties.get("VariantControlMode").map(|s| s.as_str()) == Some("label")
-        })
+        .find(|b| b.properties.get("VariantControlMode").map(|s| s.as_str()) == Some("label"))
         .unwrap();
     assert_eq!(
-        variant.properties.get("LabelModeActiveChoice").map(|s| s.as_str()),
+        variant
+            .properties
+            .get("LabelModeActiveChoice")
+            .map(|s| s.as_str()),
         Some("(codegen)")
     );
 }

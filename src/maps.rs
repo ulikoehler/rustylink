@@ -148,9 +148,8 @@ impl Netlist {
                 .iter()
                 .filter(|e| {
                     let touch = |p: &Option<PortRef>| {
-                        p.as_ref().is_some_and(|p| {
-                            block_paths.iter().any(|b| *b == p.block)
-                        })
+                        p.as_ref()
+                            .is_some_and(|p| block_paths.iter().any(|b| *b == p.block))
                     };
                     touch(&e.src) || touch(&e.dst)
                 })
@@ -250,9 +249,9 @@ impl<'a> TypeResolver<'a> {
             .edges
             .iter()
             .filter(|e| {
-                e.dst.as_ref().is_some_and(|d| {
-                    d.block == block && d.kind == "in" && d.index == in_index
-                })
+                e.dst
+                    .as_ref()
+                    .is_some_and(|d| d.block == block && d.kind == "in" && d.index == in_index)
             })
             .filter_map(|e| e.src.as_ref())
             .collect();
@@ -354,9 +353,9 @@ impl<'a> TypeResolver<'a> {
             .edges
             .iter()
             .filter(|e| {
-                e.dst.as_ref().is_some_and(|d| {
-                    d.block == block && d.kind == "in" && d.index == index
-                })
+                e.dst
+                    .as_ref()
+                    .is_some_and(|d| d.block == block && d.kind == "in" && d.index == index)
             })
             .filter_map(|e| e.src.as_ref())
             .collect();
@@ -372,10 +371,16 @@ impl<'a> TypeResolver<'a> {
 }
 
 fn resolved(t: String, via: String) -> TypeResolution {
-    TypeResolution { data_type: Some(t), via }
+    TypeResolution {
+        data_type: Some(t),
+        via,
+    }
 }
 fn unresolved(via: &str) -> TypeResolution {
-    TypeResolution { data_type: None, via: format!("unresolved: {via}") }
+    TypeResolution {
+        data_type: None,
+        via: format!("unresolved: {via}"),
+    }
 }
 
 /// A usable `OutDataTypeStr`: present, non-empty, and not itself an
@@ -469,11 +474,11 @@ fn collect_system(
 
 /// One [`Line`] = trunk edge + every nested branch edge (same src).
 fn collect_line(line: &Line, port: &dyn Fn(&EndpointRef) -> PortRef, nl: &mut Netlist) {
-    let src = line.src.as_ref().map(|e| port(e));
+    let src = line.src.as_ref().map(port);
     nl.edges.push(SignalEdge {
         name: line.name.clone(),
         src: src.clone(),
-        dst: line.dst.as_ref().map(|e| port(e)),
+        dst: line.dst.as_ref().map(port),
         branch: false,
     });
     collect_branches(&line.branches, &line.name, &src, port, nl);
@@ -492,7 +497,7 @@ fn collect_branches(
         nl.edges.push(SignalEdge {
             name: name.clone(),
             src: src.clone(),
-            dst: b.dst.as_ref().map(|e| port(e)),
+            dst: b.dst.as_ref().map(port),
             branch: true,
         });
         collect_branches(&b.branches, &name, src, port, nl);
@@ -574,7 +579,11 @@ impl StructureMap {
     /// Depth-first iterator over `(path, node)` pairs — handy for lookups.
     pub fn visit(&self) -> Vec<(String, &StructureNode)> {
         let mut out = Vec::new();
-        fn rec<'a>(n: &'a StructureNode, p: &mut Vec<&'a str>, out: &mut Vec<(String, &'a StructureNode)>) {
+        fn rec<'a>(
+            n: &'a StructureNode,
+            p: &mut Vec<&'a str>,
+            out: &mut Vec<(String, &'a StructureNode)>,
+        ) {
             p.push(n.name.as_str());
             out.push((p.join("/"), n));
             for c in &n.children {
@@ -610,8 +619,11 @@ fn node_of(b: &Block, path: &mut Vec<String>, detail: NodeDetailResolver<'_>) ->
         .as_deref()
         .map(|sub| {
             path.push(b.name.clone());
-            let kids: Vec<StructureNode> =
-                sub.blocks.iter().map(|c| node_of(c, path, detail)).collect();
+            let kids: Vec<StructureNode> = sub
+                .blocks
+                .iter()
+                .map(|c| node_of(c, path, detail))
+                .collect();
             path.pop();
             kids
         })
@@ -627,26 +639,15 @@ fn node_of(b: &Block, path: &mut Vec<String>, detail: NodeDetailResolver<'_>) ->
 }
 
 fn port_counts_of(b: &Block) -> (Option<u32>, Option<u32>) {
-    if let Some(pc) = &b.port_counts {
-        if pc.ins.is_some() || pc.outs.is_some() {
-            return (pc.ins, pc.outs);
-        }
+    if let Some(pc) = &b.port_counts
+        && (pc.ins.is_some() || pc.outs.is_some())
+    {
+        return (pc.ins, pc.outs);
     }
     // Fall back to counting typed ports in the ports vec.
-    let ins = b
-        .ports
-        .iter()
-        .filter(|p| p.port_type == "in")
-        .count() as u32;
-    let outs = b
-        .ports
-        .iter()
-        .filter(|p| p.port_type == "out")
-        .count() as u32;
-    (
-        (ins > 0).then_some(ins),
-        (outs > 0).then_some(outs),
-    )
+    let ins = b.ports.iter().filter(|p| p.port_type == "in").count() as u32;
+    let outs = b.ports.iter().filter(|p| p.port_type == "out").count() as u32;
+    ((ins > 0).then_some(ins), (outs > 0).then_some(outs))
 }
 
 /// Details derivable from the block alone (no external knowledge needed):
@@ -675,7 +676,11 @@ fn inherent_detail(b: &Block) -> Option<String> {
             _ => parts.push(format!("value = {v}")),
         }
     }
-    if parts.is_empty() { None } else { Some(parts.join("; ")) }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("; "))
+    }
 }
 
 fn render_node(n: &StructureNode, depth: usize, s: &mut String) {
@@ -691,7 +696,10 @@ fn render_node(n: &StructureNode, depth: usize, s: &mut String) {
         .as_deref()
         .map(|d| format!(" — {d}"))
         .unwrap_or_default();
-    s.push_str(&format!("{indent}- {} ({}){}{}\n", n.name, n.kind, ports, detail));
+    s.push_str(&format!(
+        "{indent}- {} ({}){}{}\n",
+        n.name, n.kind, ports, detail
+    ));
     for c in &n.children {
         render_node(c, depth + 1, s);
     }
@@ -836,9 +844,7 @@ mod tests {
         let sys = type_fixture();
         let net = Netlist::of_model(&sys);
         let r = TypeResolver::of_model(&net, &sys);
-        let chart_ty = |b: &str, i: u32| {
-            (b == "C" && i == 1).then(|| "uint8".to_string())
-        };
+        let chart_ty = |b: &str, i: u32| (b == "C" && i == 1).then(|| "uint8".to_string());
         assert_eq!(
             r.resolve_input("C", 2, &chart_ty).data_type.as_deref(),
             Some("double")
@@ -877,11 +883,7 @@ mod tests {
             vec![block("W1", "70", "Inport"), block("W2", "71", "Outport")],
             vec![line(None, ep("70", "out", 1), ep("71", "in", 1))],
         )));
-        let mut fan = line(
-            Some("g"),
-            ep("3", "out", 1),
-            ep("4", "in", 1),
-        );
+        let mut fan = line(Some("g"), ep("3", "out", 1), ep("4", "in", 1));
         fan.branches.push(Branch {
             name: Some("g2".to_string()),
             zorder: None,

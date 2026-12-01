@@ -142,11 +142,7 @@ pub fn wrap_block_in_variant_subsystem(
             bail!("duplicate variant choice label {:?}", c.label);
         }
     }
-    if !spec
-        .choices
-        .iter()
-        .any(|c| c.label == spec.active_label)
-    {
+    if !spec.choices.iter().any(|c| c.label == spec.active_label) {
         bail!(
             "active_label {:?} does not match any choice label",
             spec.active_label
@@ -572,12 +568,7 @@ const COPIED_BLOCK_PROPS: &[&str] = &[
 
 /// Build the variant `SubSystem` block that replaces the wrapped block in
 /// the parent system.
-fn build_variant_block(
-    original: &Block,
-    sid: &str,
-    active_label: &str,
-    system_ref: &str,
-) -> Block {
+fn build_variant_block(original: &Block, sid: &str, active_label: &str, system_ref: &str) -> Block {
     let mut properties = IndexMap::new();
     // Position/ZOrder first, matching the conventional property order.
     if let Some(pos) = &original.position {
@@ -703,7 +694,10 @@ fn build_variant_system(
         let sid = alloc.next();
         let y = 40 + (j as i64) * 60;
         let mut properties = IndexMap::new();
-        properties.insert("Position".to_string(), format!("[160, {}, 280, {}]", y, y + 50));
+        properties.insert(
+            "Position".to_string(),
+            format!("[160, {}, 280, {}]", y, y + 50),
+        );
         properties.insert("ZOrder".to_string(), z.to_string());
         properties.insert("TreatAsAtomicUnit".to_string(), "on".to_string());
         properties.insert("VariantControl".to_string(), choice.label.clone());
@@ -895,7 +889,8 @@ fn build_clone_choice_system(
             port_props(original, "in", i),
         );
         b.zorder = Some((-(i as i64)).to_string());
-        b.properties.insert("ZOrder".to_string(), (-(i as i64)).to_string());
+        b.properties
+            .insert("ZOrder".to_string(), (-(i as i64)).to_string());
         inport_sids.push(sid);
         system.blocks.push(b);
     }
@@ -917,8 +912,10 @@ fn build_clone_choice_system(
             port_props(original, "out", k),
         );
         b.zorder = Some((-(ins as i64) - (k as i64)).to_string());
-        b.properties
-            .insert("ZOrder".to_string(), (-(ins as i64) - (k as i64)).to_string());
+        b.properties.insert(
+            "ZOrder".to_string(),
+            (-(ins as i64) - (k as i64)).to_string(),
+        );
         outport_sids.push(sid);
         system.blocks.push(b);
     }
@@ -1028,7 +1025,8 @@ fn rewire_branch(branch: &mut Branch, old_sid: &str, new_sid: &str) {
     if branch.properties.contains_key("Dst")
         && let Some(ep) = &branch.dst
     {
-        branch.properties
+        branch
+            .properties
             .insert("Dst".to_string(), endpoint_string(ep));
     }
     for sub in &mut branch.branches {
@@ -1044,10 +1042,7 @@ fn shift_block_position(block: &mut Block, left: i32, top: i32) {
         .clone()
         .or_else(|| block.properties.get("Position").cloned());
     let Some(pos) = pos else { return };
-    let inner = pos
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']');
+    let inner = pos.trim().trim_start_matches('[').trim_end_matches(']');
     let nums: Vec<i32> = inner
         .split(',')
         .filter_map(|s| s.trim().parse().ok())

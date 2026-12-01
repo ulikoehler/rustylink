@@ -40,6 +40,11 @@ fn sample_chart() -> Chart {
             data_type: Some("double".into()),
             unit: None,
         }],
+        parameters: Vec::new(),
+        constants: Vec::new(),
+        states: Vec::new(),
+        transitions: Vec::new(),
+        junctions: Vec::new(),
         properties: BTreeMap::new(),
     }
 }

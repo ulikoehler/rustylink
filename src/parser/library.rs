@@ -188,7 +188,7 @@ pub fn discover_library_dirs(
             let Ok(ft) = ent.file_type() else { continue };
             if ft.is_dir() {
                 if depth < max_depth && name != "target" && name != "node_modules" {
-                    walk(&ent.path(), depth + 1, max_depth, max_entries, seen, out);
+                    walk(ent.path(), depth + 1, max_depth, max_entries, seen, out);
                 }
             } else if name.ends_with(".slx") {
                 out.insert(dir.to_path_buf());

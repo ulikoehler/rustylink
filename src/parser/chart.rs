@@ -42,9 +42,7 @@ pub fn parse_chart_from_text(text: &str, path_hint: Option<&str>) -> Result<Char
 
     let p_of = |node: roxmltree::Node<'_, '_>, key: &str| -> Option<String> {
         node.children()
-            .find(|c| {
-                c.is_element() && c.has_tag_name("P") && c.attribute("Name") == Some(key)
-            })
+            .find(|c| c.is_element() && c.has_tag_name("P") && c.attribute("Name") == Some(key))
             .and_then(|p| p.text())
             .map(|s| s.to_string())
     };

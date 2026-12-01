@@ -208,10 +208,7 @@ impl<S: ContentSource> SimulinkParser<S> {
                         if let Some((_, lib_file)) = lookup.found.first() {
                             match Self::parse_library_file(lib_file) {
                                 Ok(lib_system) => {
-                                    lib_files.insert(
-                                        lib_name.to_string(),
-                                        lib_file.clone(),
-                                    );
+                                    lib_files.insert(lib_name.to_string(), lib_file.clone());
                                     cache.insert(lib_name.to_string(), lib_system);
                                 }
                                 Err(e) => {
@@ -226,10 +223,9 @@ impl<S: ContentSource> SimulinkParser<S> {
                                         lib_name_clean, host_clean, e
                                     ));
                                     block.library_missing = true;
-                                    report.missing_libraries.push((
-                                        block_host_path.clone(),
-                                        lib_name.to_string(),
-                                    ));
+                                    report
+                                        .missing_libraries
+                                        .push((block_host_path.clone(), lib_name.to_string()));
                                     continue;
                                 }
                             }
@@ -245,10 +241,9 @@ impl<S: ContentSource> SimulinkParser<S> {
                                 ));
                             }
                             block.library_missing = true;
-                            report.missing_libraries.push((
-                                block_host_path.clone(),
-                                lib_name.to_string(),
-                            ));
+                            report
+                                .missing_libraries
+                                .push((block_host_path.clone(), lib_name.to_string()));
                             continue;
                         }
                     }
@@ -362,10 +357,9 @@ impl<S: ContentSource> SimulinkParser<S> {
                             "library block '{}' not found{} (requested by '{}')",
                             source_clean, extra, host_clean
                         ));
-                        report.missing_blocks.push((
-                            block_host_path.clone(),
-                            source_block.clone(),
-                        ));
+                        report
+                            .missing_blocks
+                            .push((block_host_path.clone(), source_block.clone()));
                     }
                 }
             }

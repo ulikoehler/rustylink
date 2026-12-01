@@ -12,11 +12,19 @@ enum Const {
     Scalar(f64),
     Bool(bool),
     /// `zeros`/`ones`/`nan`-style fill, optionally scaled: rows × cols of `fill`.
-    Fill { rows: u32, cols: u32, fill: f64 },
+    Fill {
+        rows: u32,
+        cols: u32,
+        fill: f64,
+    },
     Identity(u32),
     /// `[a b; c d]` literal: row count, col count, element count (values not
     /// tracked — description carries the raw matrix for small ones).
-    Literal { rows: u32, cols: u32, elems: u32 },
+    Literal {
+        rows: u32,
+        cols: u32,
+        elems: u32,
+    },
     Str(String),
 }
 
@@ -24,7 +32,10 @@ enum Const {
 /// `ones(30,1)*90*pi/180` → `"30x1 matrix of 471.2389"`.
 /// Returns `None` for anything outside the safe grammar.
 pub fn describe_const_expr(expr: &str) -> Option<String> {
-    let mut p = Parser { b: expr.as_bytes(), i: 0 };
+    let mut p = Parser {
+        b: expr.as_bytes(),
+        i: 0,
+    };
     let c = p.expr()?;
     p.ws();
     if p.i != p.b.len() {
@@ -59,8 +70,8 @@ impl<'a> Parser<'a> {
     fn ident(&mut self) -> Option<String> {
         self.ws();
         let s = self.i;
-        while self.i < self.b.len()
-            && (self.b[self.i] as char).is_ascii_alphanumeric() || self.peek() == Some(b'_')
+        while self.i < self.b.len() && (self.b[self.i] as char).is_ascii_alphanumeric()
+            || self.peek() == Some(b'_')
         {
             self.i += 1;
         }
@@ -69,9 +80,7 @@ impl<'a> Parser<'a> {
     fn number(&mut self) -> Option<f64> {
         self.ws();
         let s = self.i;
-        while self.i < self.b.len()
-            && matches!(self.b[self.i], b'0'..=b'9' | b'.' | b'e' | b'E')
-        {
+        while self.i < self.b.len() && matches!(self.b[self.i], b'0'..=b'9' | b'.' | b'e' | b'E') {
             self.i += 1;
         }
         if matches!(self.peek(), Some(b'+') | Some(b'-'))
@@ -182,7 +191,11 @@ impl<'a> Parser<'a> {
         loop {
             self.ws();
             if self.eat(b']') {
-                return Some(Const::Literal { rows: seps + 1, cols, elems });
+                return Some(Const::Literal {
+                    rows: seps + 1,
+                    cols,
+                    elems,
+                });
             }
             // every element must itself be a safe scalar-ish expr
             self.expr()?;
@@ -220,11 +233,19 @@ impl<'a> Parser<'a> {
         match name {
             "zeros" => Some(match dims(args)? {
                 (1, 1) => Const::Scalar(0.0),
-                (r, c) => Const::Fill { rows: r, cols: c, fill: 0.0 },
+                (r, c) => Const::Fill {
+                    rows: r,
+                    cols: c,
+                    fill: 0.0,
+                },
             }),
             "ones" => Some(match dims(args)? {
                 (1, 1) => Const::Scalar(1.0),
-                (r, c) => Const::Fill { rows: r, cols: c, fill: 1.0 },
+                (r, c) => Const::Fill {
+                    rows: r,
+                    cols: c,
+                    fill: 1.0,
+                },
             }),
             "eye" => Some(match dims(args)? {
                 (1, 1) => Const::Scalar(1.0),
@@ -233,14 +254,21 @@ impl<'a> Parser<'a> {
             }),
             "nan" | "NaN" => {
                 let (r, c) = dims(args)?;
-                Some(Const::Fill { rows: r, cols: c, fill: f64::NAN })
+                Some(Const::Fill {
+                    rows: r,
+                    cols: c,
+                    fill: f64::NAN,
+                })
             }
             "inf" | "Inf" => {
                 let (r, c) = dims(args)?;
-                Some(Const::Fill { rows: r, cols: c, fill: f64::INFINITY })
+                Some(Const::Fill {
+                    rows: r,
+                    cols: c,
+                    fill: f64::INFINITY,
+                })
             }
-            "sqrt" | "abs" | "exp" | "log" | "sin" | "cos" | "tan" | "floor" | "ceil"
-            | "round" => {
+            "sqrt" | "abs" | "exp" | "log" | "sin" | "cos" | "tan" | "floor" | "ceil" | "round" => {
                 let f = |v: &Const| -> Option<f64> {
                     match v {
                         Const::Scalar(x) => Some(*x),
@@ -270,9 +298,11 @@ impl<'a> Parser<'a> {
 fn neg(c: &Const) -> Option<Const> {
     Some(match c {
         Const::Scalar(f) => Const::Scalar(-f),
-        Const::Fill { rows, cols, fill } => {
-            Const::Fill { rows: *rows, cols: *cols, fill: -*fill }
-        }
+        Const::Fill { rows, cols, fill } => Const::Fill {
+            rows: *rows,
+            cols: *cols,
+            fill: -*fill,
+        },
         _ => return None,
     })
 }
@@ -285,11 +315,22 @@ fn recip(c: &Const) -> Option<Const> {
 fn add(a: &Const, b: &Const) -> Option<Const> {
     match (a, b) {
         (Const::Scalar(x), Const::Scalar(y)) => Some(Const::Scalar(x + y)),
-        (Const::Fill { rows: r1, cols: c1, fill: f1 }, Const::Fill { rows: r2, cols: c2, fill: f2 })
-            if r1 == r2 && c1 == c2 =>
-        {
-            Some(Const::Fill { rows: *r1, cols: *c1, fill: f1 + f2 })
-        }
+        (
+            Const::Fill {
+                rows: r1,
+                cols: c1,
+                fill: f1,
+            },
+            Const::Fill {
+                rows: r2,
+                cols: c2,
+                fill: f2,
+            },
+        ) if r1 == r2 && c1 == c2 => Some(Const::Fill {
+            rows: *r1,
+            cols: *c1,
+            fill: f1 + f2,
+        }),
         _ => None,
     }
 }
