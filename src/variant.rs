@@ -65,6 +65,13 @@ pub struct VariantWrap {
     /// The variant choices. Order determines the order of choice blocks
     /// inside the variant system.
     pub choices: Vec<VariantChoice>,
+    /// MATLAB block path of the wrapped block (e.g.
+    /// `"Top/Sub/BlockName"`, model name excluded), as used by Stateflow
+    /// machine instances and chart `name` properties. When set and a
+    /// [`VariantChoiceContent::CloneOriginal`] choice exists, those names
+    /// are rewritten to the clone's new path inside the choice so the
+    /// chart keeps resolving. `None` skips the rewrite.
+    pub block_path: Option<String>,
 }
 
 /// One variant choice inside a [`VariantWrap`].
@@ -209,18 +216,54 @@ pub fn wrap_block_in_variant_subsystem(
         .collect();
 
     // ── Build the new system files ───────────────────────────────────────
+    // Simulink requires SIDs to be unique across the whole model — the
+    // variant container, every choice system, AND the variant block that
+    // replaces the wrapped block in the parent file all draw from one
+    // archive-global counter seeded above the highest SID in use.
+    let mut variant_alloc = {
+        let floor = archive_max_sid(archive);
+        let mut alloc = SidAlloc {
+            next: floor + 1,
+            max_used: floor,
+        };
+        let mut raise = |sid: &str| {
+            if let Some(n) = sid_number(sid) {
+                alloc.max_used = alloc.max_used.max(n);
+            }
+        };
+        visit_block_sids(&original, &mut raise);
+        for choice in &spec.choices {
+            if let VariantChoiceContent::Custom(sys) = &choice.content {
+                for b in &sys.blocks {
+                    visit_block_sids(b, &mut raise);
+                }
+            }
+        }
+        alloc.next = alloc.max_used + 1;
+        alloc
+    };
+
     let mut new_systems: Vec<(String, System)> = Vec::new();
     for (choice, path) in spec.choices.iter().zip(choice_system_paths.iter()) {
         let content = match &choice.content {
-            VariantChoiceContent::CloneOriginal => {
-                build_clone_choice_system(&original, ins, outs, &in_names, &out_names)
+            VariantChoiceContent::CloneOriginal => build_clone_choice_system(
+                &original,
+                ins,
+                outs,
+                &in_names,
+                &out_names,
+                &mut variant_alloc,
+            ),
+            VariantChoiceContent::Custom(sys) => {
+                let mut sys = sys.as_ref().clone();
+                renumber_system_sids(&mut sys, &mut variant_alloc);
+                sys
             }
-            VariantChoiceContent::Custom(sys) => sys.as_ref().clone(),
         };
         new_systems.push((path.clone(), content));
     }
 
-    let variant_system = build_variant_system(
+    let (variant_system, choice_names) = build_variant_system(
         &original,
         ins,
         outs,
@@ -228,6 +271,7 @@ pub fn wrap_block_in_variant_subsystem(
         &out_names,
         spec,
         &choice_system_paths,
+        &mut variant_alloc,
     );
 
     // ── Mutate the parent system: swap block, rewire lines ───────────────
@@ -236,10 +280,15 @@ pub fn wrap_block_in_variant_subsystem(
         let system = archive.get_system_mut(&spec.system_path).unwrap();
         let old_sid = spec.block_sid.clone();
 
-        // SID allocator seeded from the parent system's current maximum.
-        let mut alloc = SidAlloc::from_system(system);
-        variant_sid = alloc.next();
-        ensure_watermark(system, alloc.max_used());
+        // The variant block's SID comes from the same archive-global
+        // counter as the new system files — SIDs must be unique across
+        // the whole model, not just within one system file.
+        variant_sid = variant_alloc.next();
+        let mut parent_alloc = SidAlloc::from_system(system);
+        parent_alloc.max_used = parent_alloc
+            .max_used
+            .max(variant_sid.trim().parse::<u64>().unwrap_or(0));
+        ensure_watermark(system, parent_alloc.max_used());
 
         // Replace the wrapped block with the variant SubSystem block.
         let variant_block = build_variant_block(
@@ -275,6 +324,21 @@ pub fn wrap_block_in_variant_subsystem(
     ensure_system_rels(archive, &variant_system_path);
     for path in &choice_system_paths {
         ensure_system_rels(archive, path);
+    }
+
+    // ── Retarget Stateflow machine/chart names into the clone choice ────
+    // A MATLAB Function's Stateflow machine instance and chart `name`
+    // properties hold the block's MATLAB path. The clone moves the chart
+    // block to `<old_path>/<choice>/<block name>`; without rewriting those
+    // names Simulink reports the chart block as corrupted.
+    if let Some(old_path) = spec.block_path.as_deref()
+        && let Some(j) = spec
+            .choices
+            .iter()
+            .position(|c| matches!(c.content, VariantChoiceContent::CloneOriginal))
+    {
+        let new_path = format!("{}/{}/{}", old_path, choice_names[j], original.name);
+        retarget_stateflow_names(archive, old_path, &new_path);
     }
 
     Ok(WrapOutcome {
@@ -456,6 +520,33 @@ fn system_index_set(archive: &SlxArchive, dir: &str) -> BTreeSet<u64> {
         }
     }
     set
+}
+
+/// Highest numeric SID used by any block in any parsed system entry of
+/// the archive. Simulink allocates SIDs from a model-wide counter, so new
+/// blocks must continue that sequence to avoid "conflicting identifiers"
+/// warnings.
+fn archive_max_sid(archive: &SlxArchive) -> u64 {
+    let mut max = 0u64;
+    let mut visit = |sid: &str| {
+        if let Some(n) = sid_number(sid) {
+            max = max.max(n);
+        }
+    };
+    for entry in &archive.entries {
+        if let SlxContent::SystemXml(system) = &entry.content {
+            for b in &system.blocks {
+                visit_block_sids(b, &mut visit);
+            }
+        }
+    }
+    max
+}
+
+/// Numeric value of a SID, tolerating composite `"base::sub"` forms by
+/// taking the part before `::`.
+fn sid_number(sid: &str) -> Option<u64> {
+    sid.split("::").next()?.trim().parse::<u64>().ok()
 }
 
 /// Per-system-file SID allocator. SIDs only need to be unique within one
@@ -646,6 +737,9 @@ fn build_variant_block(original: &Block, sid: &str, active_label: &str, system_r
 
 /// Build the variant-system `System` (the `system_N.xml` referenced by the
 /// variant block): Inports, choice SubSystems, Outports — no lines.
+/// Returns the system plus the emitted choice block names (needed to
+/// compute cloned block paths for Stateflow retargeting).
+#[allow(clippy::too_many_arguments)]
 fn build_variant_system(
     original: &Block,
     ins: u32,
@@ -654,12 +748,9 @@ fn build_variant_system(
     out_names: &[String],
     spec: &VariantWrap,
     choice_system_paths: &[String],
-) -> System {
+    alloc: &mut SidAlloc,
+) -> (System, Vec<String>) {
     let mut system = new_system();
-    let mut alloc = SidAlloc {
-        next: 1,
-        max_used: 0,
-    };
     let mut z = 0i64;
     let mut used_names: BTreeSet<String> = BTreeSet::new();
 
@@ -683,6 +774,7 @@ fn build_variant_system(
     }
 
     // Variant choice SubSystems (middle column), one per label.
+    let mut choice_names = Vec::with_capacity(spec.choices.len());
     for (j, choice) in spec.choices.iter().enumerate() {
         let choice_ref = choice_system_paths[j]
             .rsplit('/')
@@ -691,6 +783,7 @@ fn build_variant_system(
             .trim_end_matches(".xml")
             .to_string();
         let name = unique_name(&choice.label, &mut used_names);
+        choice_names.push(name.clone());
         let sid = alloc.next();
         let y = 40 + (j as i64) * 60;
         let mut properties = IndexMap::new();
@@ -772,7 +865,7 @@ fn build_variant_system(
     }
 
     set_watermark(&mut system, alloc.max_used());
-    system
+    (system, choice_names)
 }
 
 /// Build an `Inport`/`Outport` block. `index` is the 1-based interface port
@@ -791,6 +884,19 @@ fn interface_port_block(
     if index > 1 {
         properties.insert("Port".to_string(), index.to_string());
     }
+    // Outport blocks carry no PortProperties in Simulink output — signal
+    // names/PropagatedSignals only exist on output ports, and an Outport's
+    // single port is an input. Inports keep theirs (their port is an
+    // output, matching the model's existing convention).
+    let ports = if block_type == "Outport" {
+        Vec::new()
+    } else {
+        vec![Port {
+            port_type: port_type.to_string(),
+            index: Some(1),
+            properties: port_properties,
+        }]
+    };
     Block {
         block_type: block_type.to_string(),
         name: name.to_string(),
@@ -808,11 +914,7 @@ fn interface_port_block(
         properties,
         ref_properties: BTreeSet::new(),
         port_counts: None,
-        ports: vec![Port {
-            port_type: port_type.to_string(),
-            index: Some(1),
-            properties: port_properties,
-        }],
+        ports,
         subsystem: None,
         system_ref: None,
         c_function: None,
@@ -843,24 +945,13 @@ fn build_clone_choice_system(
     outs: u32,
     in_names: &[String],
     out_names: &[String],
+    alloc: &mut SidAlloc,
 ) -> System {
     let mut system = new_system();
 
-    // Seed the allocator with the cloned block's SIDs so generated
-    // Inport/Outport SIDs cannot collide inside this file.
-    let mut alloc = SidAlloc {
-        next: 1,
-        max_used: 0,
-    };
-    {
-        let mut visit = |sid: &str| {
-            if let Ok(n) = sid.trim().parse::<u64>() {
-                alloc.max_used = alloc.max_used.max(n);
-            }
-        };
-        visit_block_sids(original, &mut visit);
-    }
-    alloc.next = alloc.max_used + 1;
+    // The cloned block keeps its original SID; generated Inport/Outport
+    // SIDs come from the shared variant-scope allocator so they cannot
+    // collide with the container or sibling choice systems.
 
     // Clone of the wrapped block, recentered on the choice canvas. It is
     // pushed between the Inports and Outports below.
@@ -1179,5 +1270,133 @@ fn ensure_system_rels(archive: &mut SlxArchive, system_path: &str) {
             content: SlxContent::Raw(bytes),
             compressed: true,
         });
+    }
+}
+
+/// Re-assign every SID inside a caller-built choice `system` from the
+/// shared variant-scope allocator and rewrite all in-system references
+/// (line endpoints, nested inline subsystems, annotation SIDs). Custom
+/// systems arrive with caller-chosen SIDs that can collide with the
+/// container or sibling choices — Simulink treats the whole variant
+/// scope as one identifier namespace.
+fn renumber_system_sids(system: &mut System, alloc: &mut SidAlloc) {
+    // Block SIDs are reassigned first (top level, then nested inline
+    // systems); lines are rewritten afterwards once every old→new
+    // assignment is known.
+    let mut sid_map = std::collections::HashMap::new();
+    fn collect_block_sids(
+        block: &mut Block,
+        alloc: &mut SidAlloc,
+        map: &mut std::collections::HashMap<String, String>,
+    ) {
+        if let Some(sid) = block.sid.take() {
+            let fresh = alloc.next();
+            map.insert(sid.clone(), fresh.clone());
+            block.sid = Some(fresh);
+        }
+        for ann in &mut block.annotations {
+            if let Some(sid) = ann.sid.take() {
+                let fresh = alloc.next();
+                map.insert(sid.clone(), fresh.clone());
+                ann.sid = Some(fresh);
+            }
+        }
+        if let Some(sub) = &mut block.subsystem {
+            renumber_system_sids_inner(sub, alloc, map);
+        }
+    }
+    fn renumber_system_sids_inner(
+        system: &mut System,
+        alloc: &mut SidAlloc,
+        map: &mut std::collections::HashMap<String, String>,
+    ) {
+        for b in &mut system.blocks {
+            collect_block_sids(b, alloc, map);
+        }
+        remap_lines(&mut system.lines, map);
+    }
+    fn remap_endpoint(
+        ep: &mut Option<EndpointRef>,
+        map: &std::collections::HashMap<String, String>,
+    ) {
+        if let Some(ep) = ep
+            && let Some(new) = map.get(&ep.sid)
+        {
+            ep.sid = new.clone();
+        }
+    }
+    fn remap_branch(br: &mut Branch, map: &std::collections::HashMap<String, String>) {
+        remap_endpoint(&mut br.dst, map);
+        for sub in &mut br.branches {
+            remap_branch(sub, map);
+        }
+    }
+    fn remap_prop_sid(
+        props: &mut IndexMap<String, String>,
+        key: &str,
+        map: &std::collections::HashMap<String, String>,
+    ) {
+        if let Some(val) = props.get(key).cloned()
+            && let Some((sid, rest)) = val.split_once('#')
+            && let Some(new) = map.get(sid)
+        {
+            props.insert(key.to_string(), format!("{}#{}", new, rest));
+        }
+    }
+    fn remap_lines(lines: &mut [Line], map: &std::collections::HashMap<String, String>) {
+        for line in lines {
+            // Line.properties may carry Src/Dst strings — the writer
+            // prefers properties when present, so rewrite them too.
+            remap_prop_sid(&mut line.properties, "Src", map);
+            remap_prop_sid(&mut line.properties, "Dst", map);
+            remap_endpoint(&mut line.src, map);
+            remap_endpoint(&mut line.dst, map);
+            for br in &mut line.branches {
+                remap_branch(br, map);
+            }
+        }
+    }
+
+    // Pass 1: reassign block SIDs (top level, then nested inline systems).
+    for b in &mut system.blocks {
+        collect_block_sids(b, alloc, &mut sid_map);
+    }
+    // Nested inline subsystem lines were already remapped inside
+    // renumber_system_sids_inner; remap this level's lines now.
+    remap_lines(&mut system.lines, &sid_map);
+}
+
+/// Rewrite Stateflow `name` properties (machine instances and charts)
+/// that referenced the wrapped block's old MATLAB path so they point at
+/// the cloned block inside the `(sim)`-style choice instead. Operates on
+/// the raw `simulink/stateflow/*.xml` entries — chart XML is not part of
+/// the parsed [`System`] model.
+fn retarget_stateflow_names(archive: &mut SlxArchive, old_path: &str, new_path: &str) {
+    let prefix_old = format!("{}/", old_path);
+    let prefix_new = format!("{}/", new_path);
+    let exact_old = format!(">{old_path}<");
+    let exact_new = format!(">{new_path}<");
+    for entry in &mut archive.entries {
+        if !entry.path.starts_with("simulink/stateflow/") {
+            continue;
+        }
+        let SlxContent::Raw(data) = &entry.content else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(data.clone()) else {
+            continue;
+        };
+        // Prefix rewrite first: `old/…` → `new/…` covers charts nested
+        // deeper inside the cloned subtree. `replace` is single-pass so
+        // the `old/` prefix inside `new/` itself is not re-scanned.
+        let text = text.replace(&prefix_old, &prefix_new);
+        // Exact rewrite second: `>old<` → `>new<` covers the wrapped
+        // block's own chart/instance name. After the prefix pass every
+        // remaining `old` is either this exact value or a different
+        // block's path that merely shares the prefix without `/`.
+        let text = text.replace(&exact_old, &exact_new);
+        if text.as_bytes() != data.as_slice() {
+            entry.content = SlxContent::Raw(text.into_bytes());
+        }
     }
 }

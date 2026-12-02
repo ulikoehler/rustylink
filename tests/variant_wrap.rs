@@ -154,6 +154,7 @@ fn vw_001_wrap_and_roundtrip() {
                 VariantChoice::clone_original("(sim)"),
                 VariantChoice::clone_original("(codegen)"),
             ],
+            block_path: None,
         },
     )
     .unwrap();
@@ -386,6 +387,7 @@ fn vw_002_custom_choice_content() {
                 VariantChoice::clone_original("(sim)"),
                 VariantChoice::custom("(codegen)", custom),
             ],
+            block_path: None,
         },
     )
     .unwrap();
@@ -434,6 +436,7 @@ fn vw_003_validation_errors() {
             block_sid: "20".to_string(),
             active_label: "(sim)".to_string(),
             choices: vec![],
+            block_path: None,
         },
     );
     assert!(err.is_err());
@@ -449,6 +452,7 @@ fn vw_003_validation_errors() {
                 VariantChoice::clone_original("(sim)"),
                 VariantChoice::clone_original("(sim)"),
             ],
+            block_path: None,
         },
     );
     assert!(err.is_err());
@@ -461,6 +465,7 @@ fn vw_003_validation_errors() {
             block_sid: "20".to_string(),
             active_label: "(nope)".to_string(),
             choices: vec![VariantChoice::clone_original("(sim)")],
+            block_path: None,
         },
     );
     assert!(err.is_err());
@@ -473,6 +478,7 @@ fn vw_003_validation_errors() {
             block_sid: "999".to_string(),
             active_label: "(sim)".to_string(),
             choices: vec![VariantChoice::clone_original("(sim)")],
+            block_path: None,
         },
     );
     assert!(err.is_err());
@@ -485,6 +491,7 @@ fn vw_003_validation_errors() {
             block_sid: "20".to_string(),
             active_label: "(sim)".to_string(),
             choices: vec![VariantChoice::clone_original("(sim)")],
+            block_path: None,
         },
     );
     assert!(err.is_err());
